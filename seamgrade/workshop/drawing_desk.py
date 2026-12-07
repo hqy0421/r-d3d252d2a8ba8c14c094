@@ -5,6 +5,8 @@ import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
 
 from seamgrade import model, patterns, walking
+from seamgrade.grade import between as between_core
+from seamgrade.workshop.between_dialog import BetweenSampleDialog
 
 
 SAMPLE = Path(__file__).resolve().parents[1] / "samples" / "lantern.json"
@@ -13,6 +15,8 @@ PAPER = "#f8faf8"
 SEW = "#396e94"
 MARK = "#a34b31"
 PAIR = ("#7b4ea3", "#137d6a")
+GOOD = "#2f5d3a"
+NEW_SAMPLE_CHOICE = "New between-grade trial…"
 
 
 class Desk(ttk.Frame):
@@ -31,6 +35,10 @@ class Desk(ttk.Frame):
         self.status = tk.StringVar()
         self.point_label = tk.StringVar()
         self.walk_label = tk.StringVar()
+        self.sample_place = tk.StringVar()
+        self.view_mode = "size"
+        self.active_sample = None
+        self.sample_dialog = None
         self.pack(fill="both", expand=True)
         self.make_ui()
         self.reset_project()
@@ -82,6 +90,22 @@ class Desk(ttk.Frame):
         self.point_button.pack(side="left", padx=4)
 
         ttk.Separator(panel).pack(fill="x", pady=10)
+        ttk.Label(panel, text="Between-grade trial · 档间试样",
+                   style="Heading.TLabel").pack(anchor="w")
+        self.sample_box = self.combo(panel, self.sample_changed)
+        sample_actions = ttk.Frame(panel)
+        sample_actions.pack(fill="x", pady=(2, 0))
+        ttk.Button(sample_actions, text="New trial…", command=self.new_sample_dialog).pack(side="left")
+        ttk.Button(sample_actions, text="Delete", command=self.delete_sample).pack(side="left", padx=6)
+        ttk.Label(sample_actions, text="Edit handles of").pack(side="left")
+        self.sample_source_box = ttk.Combobox(sample_actions, state="readonly", width=5)
+        self.sample_source_box.pack(side="left", padx=(4, 0))
+        self.sample_source_box.bind("<<ComboboxSelected>>", self.sample_source_changed)
+        self.sample_place_label = ttk.Label(panel, textvariable=self.sample_place,
+                                             wraplength=300, justify="left")
+        self.sample_place_label.pack(anchor="w", pady=(4, 0))
+
+        ttk.Separator(panel).pack(fill="x", pady=10)
         ttk.Label(panel, text="Seam walk", style="Heading.TLabel").pack(anchor="w")
         self.match_box = self.combo(panel, self.match_changed)
         ttk.Label(panel, text="First edge / Second edge").pack(anchor="w")
@@ -126,8 +150,126 @@ class Desk(ttk.Frame):
                               for piece in self.project.pieces.values() for edge in piece.edges)
         for box in (self.left_box, self.right_box):
             box["values"] = [f"{side.piece} / {side.edge}" for side in self.bindings]
+        self.active_sample = None
+        self.view_mode = "size"
+        self.sample_place.set("")
+        self.refresh_samples()
         self.refresh_matches()
         self.piece_changed()
+        self.size_changed()
+        if self.project.samples:
+            self.status.set(
+                f"{len(self.project.samples)} between-grade trial(s) stored · "
+                "choose one in the trial panel to reopen its M+L sheet and provenance")
+
+    def sample_label(self, sample):
+        return f"{sample.name} · {sample.range_label} · {sample.body_mm:g} mm"
+
+    def refresh_samples(self, select_id=None):
+        labels = [self.sample_label(row) for row in self.project.samples] + [NEW_SAMPLE_CHOICE]
+        self.sample_box["values"] = labels
+        self.sample_source_box["values"] = ()
+        self.sample_source_box.set("")
+        if select_id is not None:
+            index = next((i for i, row in enumerate(self.project.samples) if row.id == select_id), None)
+            if index is not None:
+                self.sample_box.current(index)
+                self.activate_sample(self.project.samples[index])
+                return
+        if self.active_sample is not None:
+            index = next((i for i, row in enumerate(self.project.samples)
+                          if row.id == self.active_sample.id), None)
+            if index is not None:
+                self.sample_box.current(index)
+                return
+        self.sample_box.set("")
+
+    def sample_changed(self, event=None):
+        index = self.sample_box.current()
+        if index < 0:
+            return
+        if index == len(self.project.samples):
+            self.new_sample_dialog()
+            self.restore_sample_box()
+            return
+        self.activate_sample(self.project.samples[index])
+
+    def restore_sample_box(self):
+        if self.active_sample is not None and any(
+                row.id == self.active_sample.id for row in self.project.samples):
+            index = next(i for i, row in enumerate(self.project.samples)
+                         if row.id == self.active_sample.id)
+            self.sample_box.current(index)
+        else:
+            self.sample_box.set("")
+
+    def new_sample_dialog(self):
+        self.sample_dialog = BetweenSampleDialog(
+            self.root, self.project, self.accept_new_sample,
+            on_cancel=self.restore_sample_box)
+        return self.sample_dialog
+
+    def accept_new_sample(self, sample):
+        revised = self.project.add_sample(sample)
+        self.project = revised
+        self.dirty = True
+        self.refresh_samples(select_id=sample.id)
+        self.update_status()
+
+    def delete_sample(self):
+        target = self.active_sample
+        if target is None:
+            index = self.sample_box.current()
+            if 0 <= index < len(self.project.samples):
+                target = self.project.samples[index]
+        if target is None:
+            self.status.set("Select a between-grade trial to delete.")
+            return
+        if not messagebox.askyesno(
+                "Delete trial",
+                f"Remove the trial {target.name!r} ({target.low}–{target.high})?\n"
+                "The two source size grades and their patterns are kept.",
+                parent=self.root):
+            return
+        self.project = self.project.remove_sample(target.id)
+        self.dirty = True
+        self.active_sample = None
+        self.view_mode = "size"
+        self.sample_place.set("")
+        self.refresh_samples()
+        self.size_changed()
+
+    def sample_source_changed(self, event=None):
+        source = self.sample_source_box.get()
+        if self.active_sample is not None and source in (self.active_sample.low, self.active_sample.high):
+            # The point editor edits this source grade while the trial stays on screen.
+            self.size_box.set(source)
+            self.point_changed()
+
+    def activate_sample(self, sample):
+        self.active_sample = sample
+        self.view_mode = "sample"
+        placement = between_core.sample_placement(sample)
+        self.sample_place_label.configure(foreground=MARK if placement.needs_prompt else GOOD)
+        self.sample_place.set(placement.message)
+        sources = [sample.low, sample.high]
+        self.sample_source_box["values"] = sources
+        source = self.size_box.get() if self.size_box.get() in sources else sample.high
+        self.sample_source_box.set(source)
+        self.size_box.set(source)
+        self.point_changed()
+        self.reload_active_view()
+
+    def build_active_proof(self):
+        if self.view_mode == "sample" and self.active_sample is not None:
+            return patterns.prepare_between(self.project, self.active_sample)
+        return patterns.prepare(self.project, self.size_box.get())
+
+    def reload_active_view(self):
+        self.proof = self.build_active_proof()
+        self.distance.set(0)
+        self.refresh_walk()
+        self.draw()
 
     def refresh_matches(self, select=0):
         self.match_box["values"] = [row.name + " · " + row.id for row in self.project.matches] + ["New pairing…"]
@@ -138,12 +280,19 @@ class Desk(ttk.Frame):
         key = self.piece_ids[self.piece_box.current()]
         self.point_box["values"] = tuple(self.project.pieces[key].points)
         self.point_box.current(0)
-        self.size_changed()
+        self.point_changed()
 
     def size_changed(self, event=None):
-        self.proof = patterns.prepare(self.project, self.size_box.get())
+        # The top Size selector is the grade editor; choosing a real grade
+        # returns the canvas to that grade's own proof.
+        self.view_mode = "size"
+        self.active_sample = None
+        self.sample_place.set("")
+        self.sample_place_label.configure(foreground=INK)
+        self.sample_box.set("")
         self.distance.set(0)
         self.point_changed()
+        self.proof = patterns.prepare(self.project, self.size_box.get())
         self.refresh_walk()
 
     def point_changed(self, event=None):
@@ -161,13 +310,21 @@ class Desk(ttk.Frame):
         try:
             value = (float(self.dx.get()), float(self.dy.get()))
             key = self.piece_ids[self.piece_box.current()]
-            revised = self.project.edit_point(self.size_box.get(), key, self.point.get(), value)
+            edited_size = self.size_box.get()
+            revised = self.project.edit_point(edited_size, key, self.point.get(), value)
         except ValueError as exc:
             self.status.set(str(exc))
             return
         self.project = revised
         self.dirty = True
-        self.size_changed()
+        if self.view_mode == "sample" and self.active_sample is not None:
+            # The trial is a live blend of both grade layers: rebuilding here
+            # refreshes its walking tape and cutting sheet in the same action.
+            self.point_changed()
+            self.reload_active_view()
+            self.update_status()
+        else:
+            self.size_changed()
 
     def selected_match(self):
         index = self.match_box.current()
@@ -205,7 +362,7 @@ class Desk(ttk.Frame):
             return
         self.project = revised
         self.dirty = True
-        self.proof = patterns.prepare(self.project, self.size_box.get())
+        self.proof = self.build_active_proof()
         self.refresh_matches(len(self.project.matches) - 1)
 
     def refresh_walk(self):
@@ -236,6 +393,14 @@ class Desk(ttk.Frame):
         if self.proof.issues:
             details = " · ".join(f"{key}: {error}" for key, error in self.proof.issues.items())
             self.status.set(f"Export blocked · {details}")
+        elif self.view_mode == "sample" and self.active_sample is not None:
+            sample = self.active_sample
+            placement = between_core.sample_placement(sample)
+            review = sum(not walk.fits for walk in self.proof.walks.values())
+            prompt = " · 量体档间提示: " + placement.message if placement.needs_prompt else ""
+            self.status.set(
+                f"档间试样 {sample.name} · {sample.token} · t={sample.factor:.3f} · "
+                f"{len(self.proof.cuts)} cut pieces · {review} seam(s) to review{prompt}")
         else:
             review = sum(not walk.fits for walk in self.proof.walks.values())
             self.status.set(f"{self.proof.size} · {len(self.proof.cuts)} cut pieces · {review} seam(s) to review")
@@ -249,6 +414,21 @@ class Desk(ttk.Frame):
             return
         canvas = self.canvas
         canvas.delete("all")
+        if self.view_mode == "sample" and self.active_sample is not None:
+            sample = self.active_sample
+            placement = between_core.sample_placement(sample)
+            banner_color = MARK if placement.needs_prompt else INK
+            canvas.create_text(
+                10, 7, anchor="nw", fill=banner_color,
+                font=("TkDefaultFont", 9, "bold"),
+                text=f"档间试样 {sample.name}  ·  {sample.low}–{sample.high}  (sources stay editable)")
+            factor = placement.factor if placement.factor is not None else sample.factor
+            canvas.create_text(
+                10, 23, anchor="nw", fill=banner_color, font=("TkDefaultFont", 8),
+                text=(f"同一种量体「{sample.measure_name}」 {sample.body_mm:g} mm  =  "
+                      f"{sample.low} {sample.low_mm:g} ↔ {sample.high} {sample.high_mm:g} mm"
+                      f"   ·   t={factor:.3f}" if factor is not None
+                      else f"同一种量体「{sample.measure_name}」 档值相同，无法唯一取形"))
         offsets, width, height = patterns.arrange(self.proof)
         w, h = max(canvas.winfo_width(), 2), max(canvas.winfo_height(), 2)
         zoom = max(0.001, min((w - 20) / width, (h - 26) / height))

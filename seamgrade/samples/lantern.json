@@ -7,6 +7,26 @@
     "M",
     "L"
   ],
+  "measures": [
+    {
+      "id": "chest",
+      "name": "Chest circumference (body)",
+      "values": {
+        "S": 960,
+        "M": 1020,
+        "L": 1080
+      }
+    },
+    {
+      "id": "waist",
+      "name": "Waist circumference (body)",
+      "values": {
+        "S": 760,
+        "M": 820,
+        "L": 880
+      }
+    }
+  ],
   "pieces": [
     {
       "id": "front",
